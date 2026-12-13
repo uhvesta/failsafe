@@ -27,6 +27,7 @@ import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * A PolicyExecutor that handles failures according to a {@link Bulkhead}.
@@ -61,9 +62,13 @@ public class BulkheadExecutor<R> extends PolicyExecutor<R> {
   protected CompletableFuture<ExecutionResult<R>> preExecuteAsync(Scheduler scheduler, FailsafeFuture<R> future) {
     CompletableFuture<ExecutionResult<R>> promise = new CompletableFuture<>();
     CompletableFuture<Void> acquireFuture = bulkhead.acquirePermitAsync();
+    AtomicReference<Future<?>> timeoutFutureRef = new AtomicReference<>();
     acquireFuture.whenComplete((result, error) -> {
-      // Signal for execution to proceed
-      promise.complete(ExecutionResult.none());
+      Future<?> timeoutFuture = timeoutFutureRef.get();
+      if (timeoutFuture != null)
+        timeoutFuture.cancel(false);
+      if (error == null && !promise.complete(ExecutionResult.none()))
+        bulkhead.releasePermit();
     });
 
     if (!promise.isDone()) {
@@ -74,6 +79,9 @@ public class BulkheadExecutor<R> extends PolicyExecutor<R> {
           acquireFuture.cancel(true);
           return null;
         }, maxWaitTime.toNanos(), TimeUnit.NANOSECONDS);
+        timeoutFutureRef.set(timeoutFuture);
+        if (promise.isDone())
+          timeoutFuture.cancel(false);
 
         // Propagate outer cancellations to the promise, bulkhead acquire future, and timeout future
         future.setCancelFn(this, (mayInterrupt, cancelResult) -> {
@@ -83,6 +91,7 @@ public class BulkheadExecutor<R> extends PolicyExecutor<R> {
         });
       } catch (Throwable t) {
         // Hard scheduling failure
+        acquireFuture.cancel(false);
         promise.completeExceptionally(t);
       }
     }

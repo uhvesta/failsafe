@@ -96,4 +96,35 @@ public class BulkheadTest extends Testing {
     testRunFailure(Failsafe.with(bulkhead), ctx -> {
     }, BulkheadFullException.class);
   }
+
+  public void testTryAcquirePermitTimeoutDoesNotLeakPermit() throws Exception {
+    Bulkhead<Object> bulkhead = Bulkhead.builder(1).withMaxWaitTime(Duration.ofMillis(20)).build();
+    Assert.assertTrue(bulkhead.tryAcquirePermit());
+    Assert.assertFalse(bulkhead.tryAcquirePermit(Duration.ofMillis(20)));
+    bulkhead.releasePermit();
+    Assert.assertTrue(bulkhead.tryAcquirePermit());
+    bulkhead.releasePermit();
+  }
+
+  public void testConcurrentAsyncTimeoutAndReleaseDoesNotLeakPermit() throws Exception {
+    Bulkhead<Object> bulkhead = Bulkhead.builder(1).withMaxWaitTime(Duration.ofMillis(10)).build();
+    Assert.assertTrue(bulkhead.tryAcquirePermit());
+    CompletableFuture<Void> async = Failsafe.with(bulkhead).runAsync(() -> {});
+    runInThread(() -> {
+      ignoreExceptions(() -> Thread.sleep(10));
+      bulkhead.releasePermit();
+    });
+    try {
+      async.join();
+    } catch (Throwable ignore) {
+    }
+    // Wait until releasePermit has run if async timed out first
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (!bulkhead.tryAcquirePermit()) {
+      if (System.nanoTime() >= deadline)
+        Assert.fail("Bulkhead permit leaked after concurrent async timeout and release");
+      Thread.sleep(5);
+    }
+    bulkhead.releasePermit();
+  }
 }

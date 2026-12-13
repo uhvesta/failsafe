@@ -51,8 +51,13 @@ public class BulkheadImpl<R> implements Bulkhead<R> {
 
   @Override
   public void acquirePermit() throws InterruptedException {
+    CompletableFuture<Void> future = acquirePermitAsync();
     try {
-      acquirePermitAsync().get();
+      future.get();
+    } catch (InterruptedException e) {
+      if (!future.cancel(false) && isCompletedNormally(future))
+        releasePermit();
+      throw e;
     } catch (CancellationException | ExecutionException ignore) {
       // Not possible since the future will always be completed with null
     }
@@ -76,9 +81,19 @@ public class BulkheadImpl<R> implements Bulkhead<R> {
     try {
       future.get(maxWaitTime.toNanos(), TimeUnit.NANOSECONDS);
       return true;
+    } catch (InterruptedException e) {
+      if (!future.cancel(false) && isCompletedNormally(future))
+        releasePermit();
+      throw e;
     } catch (CancellationException | ExecutionException | TimeoutException e) {
+      if (!future.cancel(false) && isCompletedNormally(future))
+        releasePermit();
       return false;
     }
+  }
+
+  private static boolean isCompletedNormally(CompletableFuture<?> future) {
+    return future.isDone() && !future.isCancelled() && !future.isCompletedExceptionally();
   }
 
   /**
@@ -95,14 +110,21 @@ public class BulkheadImpl<R> implements Bulkhead<R> {
   }
 
   @Override
-  public synchronized void releasePermit() {
-    if (permits < maxPermits) {
-      permits += 1;
-      CompletableFuture<Void> future = futures.pollFirst();
-      if (future != null){
+  public void releasePermit() {
+    while (true) {
+      CompletableFuture<Void> future;
+      synchronized (this) {
+        if (permits >= maxPermits)
+          return;
+        permits += 1;
+        future = futures.pollFirst();
+        if (future == null)
+          return;
         permits -= 1;
-        future.complete(null);
       }
+      // Complete outside the monitor to avoid lock-order inversion with downstream callbacks
+      if (future.complete(null))
+        return;
     }
   }
 

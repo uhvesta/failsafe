@@ -63,6 +63,10 @@ public final class FutureLinkedList {
       head = head.next;
       if (head != null)
         head.previous = null;
+      else
+        tail = null;
+      previousHead.next = null;
+      previousHead.previous = null;
     }
     return previousHead == null ? null : previousHead.future;
   }
@@ -76,5 +80,7 @@ public final class FutureLinkedList {
       head = node.next;
     if (tail == node)
       tail = node.previous;
+    node.previous = null;
+    node.next = null;
   }
 }
