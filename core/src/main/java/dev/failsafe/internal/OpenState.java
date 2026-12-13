@@ -31,7 +31,7 @@ class OpenState<R> extends CircuitState<R> {
   @Override
   public boolean tryAcquirePermit() {
     if (System.nanoTime() - startTime >= delayNanos) {
-      breaker.halfOpen();
+      breaker.halfOpen(this);
       return breaker.tryAcquirePermit();
     }
 

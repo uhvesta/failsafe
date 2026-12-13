@@ -156,24 +156,39 @@ public class CircuitBreakerImpl<R> implements CircuitBreaker<R>, FailurePolicy<R
    */
   protected void transitionTo(State newState, EventListener<CircuitBreakerStateChangedEvent> listener,
     ExecutionContext<R> context) {
+    transitionTo(null, newState, listener, context);
+  }
+
+  /**
+   * Transitions to the {@code newState} if {@code expectedState} (when non-null) has not already been superseded
+   * and the circuit breaker is not already in {@code newState}, then calls any associated event listener.
+   */
+  void transitionTo(CircuitState<R> expectedState, State newState,
+    EventListener<CircuitBreakerStateChangedEvent> listener, ExecutionContext<R> context) {
     boolean transitioned = false;
     State currentState;
 
     synchronized (this) {
-      currentState = getState();
-      if (!getState().equals(newState)) {
+      if (expectedState != null && expectedState.superseded)
+        return;
+      CircuitState<R> current = state.get();
+      currentState = current.getState();
+      if (!currentState.equals(newState)) {
         switch (newState) {
           case CLOSED:
             state.set(new ClosedState<>(this));
             break;
           case OPEN:
             Duration computedDelay = computeDelay(context);
-            state.set(new OpenState<>(this, state.get(), computedDelay != null ? computedDelay : config.getDelay()));
+            state.set(new OpenState<>(this, current, computedDelay != null ? computedDelay : config.getDelay()));
             break;
           case HALF_OPEN:
             state.set(new HalfOpenState<>(this));
             break;
         }
+        current.superseded = true;
+        if (expectedState != null)
+          expectedState.superseded = true;
         transitioned = true;
       }
     }
@@ -184,6 +199,18 @@ public class CircuitBreakerImpl<R> implements CircuitBreaker<R>, FailurePolicy<R
       } catch (Throwable ignore) {
       }
     }
+  }
+
+  void close(CircuitState<R> expectedState) {
+    transitionTo(expectedState, State.CLOSED, config.getCloseListener(), null);
+  }
+
+  void halfOpen(CircuitState<R> expectedState) {
+    transitionTo(expectedState, State.HALF_OPEN, config.getHalfOpenListener(), null);
+  }
+
+  void open(CircuitState<R> expectedState, ExecutionContext<R> context) {
+    transitionTo(expectedState, State.OPEN, config.getOpenListener(), context);
   }
 
   /**
