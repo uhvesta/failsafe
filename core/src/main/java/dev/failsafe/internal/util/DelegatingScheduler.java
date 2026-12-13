@@ -61,6 +61,8 @@ public final class DelegatingScheduler implements Scheduler {
     volatile Future<V> delegate;
     // Guarded by this
     Thread forkJoinPoolThread;
+    // Guarded by this
+    boolean cancelledWithInterrupt;
     private final long time;
 
     ScheduledCompletableFuture(long delay, TimeUnit unit) {
@@ -84,14 +86,17 @@ public final class DelegatingScheduler implements Scheduler {
 
     @Override
     public boolean cancel(boolean mayInterruptIfRunning) {
-      boolean result = super.cancel(mayInterruptIfRunning);
       synchronized (this) {
+        if (!super.cancel(mayInterruptIfRunning))
+          return false;
+
+        cancelledWithInterrupt = mayInterruptIfRunning;
         if (delegate != null)
-          result = delegate.cancel(mayInterruptIfRunning);
+          delegate.cancel(mayInterruptIfRunning);
         if (forkJoinPoolThread != null && mayInterruptIfRunning)
           forkJoinPoolThread.interrupt();
       }
-      return result;
+      return true;
     }
   }
 
@@ -133,10 +138,14 @@ public final class DelegatingScheduler implements Scheduler {
     Callable<?> completingCallable = () -> {
       try {
         if (isForkJoinPool) {
-          // Guard against race with promise.cancel 
+          // Guard against race with promise.cancel
           synchronized (promise) {
+            if (promise.isCancelled())
+              return null;
             promise.forkJoinPoolThread = Thread.currentThread();
           }
+        } else if (promise.isCancelled()) {
+          return null;
         }
         promise.complete(callable.call());
       } catch (Throwable t) {
@@ -151,16 +160,29 @@ public final class DelegatingScheduler implements Scheduler {
       return null;
     };
 
-    if (delay == 0)
-      promise.delegate = es.submit(completingCallable);
-    else
-      promise.delegate = delayer().schedule(() -> {
+    if (delay == 0) {
+      Future<?> submitted = es.submit(completingCallable);
+      synchronized (promise) {
+        if (promise.isCancelled())
+          submitted.cancel(promise.cancelledWithInterrupt);
+        else
+          promise.delegate = submitted;
+      }
+    } else {
+      ScheduledFuture<?> scheduled = delayer().schedule(() -> {
         // Guard against race with promise.cancel
         synchronized (promise) {
           if (!promise.isCancelled())
             promise.delegate = es.submit(completingCallable);
         }
       }, delay, unit);
+      synchronized (promise) {
+        if (promise.isCancelled())
+          scheduled.cancel(promise.cancelledWithInterrupt);
+        else if (promise.delegate == null)
+          promise.delegate = scheduled;
+      }
+    }
 
     return promise;
   }
