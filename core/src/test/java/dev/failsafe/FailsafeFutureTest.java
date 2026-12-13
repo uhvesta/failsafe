@@ -24,6 +24,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.testng.Assert.*;
 
@@ -72,7 +73,7 @@ public class FailsafeFutureTest {
     CompletableFuture<String> future = Failsafe.with(RetryPolicy.ofDefaults()).with(executor).getAsync(() -> "test");
 
     // When
-    Thread.sleep(200);
+    assertEquals(future.get(5, TimeUnit.SECONDS), "test");
     assertFalse(future.isCancelled());
     assertTrue(future.isDone());
     assertFalse(future.cancel(true));
