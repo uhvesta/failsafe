@@ -23,7 +23,10 @@ import org.testng.annotations.Test;
 import java.util.Arrays;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
 import static org.mockito.Mockito.*;
@@ -194,6 +197,80 @@ public class AsyncExecutionTest extends Testing {
     assertNull(exec.getLastException());
     verifyScheduler(1);
     verify(future).completeResult(ExecutionResult.none());
+  }
+
+  public void shouldThrowOnConcurrentRecord() throws Exception {
+    AtomicInteger attempts = new AtomicInteger(0);
+    AtomicInteger illegalStateCount = new AtomicInteger(0);
+    CountDownLatch threadsDone = new CountDownLatch(2);
+    RetryPolicy<String> policy = RetryPolicy.<String>builder()
+      .handleResult("retry")
+      .withMaxRetries(1)
+      .build();
+
+    CompletableFuture<String> cf = Failsafe.with(policy).getAsyncExecution(execution -> {
+      int attempt = attempts.incrementAndGet();
+      if (attempt == 1) {
+        CyclicBarrier startGate = new CyclicBarrier(2);
+        Runnable task = () -> {
+          try {
+            startGate.await();
+            execution.recordResult("retry");
+          } catch (IllegalStateException expected) {
+            illegalStateCount.incrementAndGet();
+          } catch (Exception ex) {
+            throw new RuntimeException(ex);
+          } finally {
+            threadsDone.countDown();
+          }
+        };
+        new Thread(task, "async-record-1").start();
+        new Thread(task, "async-record-2").start();
+      } else {
+        execution.recordResult("done");
+      }
+    });
+
+    assertEquals(cf.get(), "done");
+    assertTrue(threadsDone.await(5, TimeUnit.SECONDS));
+    assertEquals(illegalStateCount.get(), 1);
+    assertEquals(attempts.get(), 2);
+  }
+
+  public void shouldThrowOnConcurrentCompleteAndRecord() throws Exception {
+    AtomicInteger illegalStateCount = new AtomicInteger(0);
+    CountDownLatch threadsDone = new CountDownLatch(2);
+    CompletableFuture<Void> cf = Failsafe.none().getAsyncExecution(execution -> {
+      CyclicBarrier startGate = new CyclicBarrier(2);
+      new Thread(() -> {
+        try {
+          startGate.await();
+          execution.complete();
+        } catch (IllegalStateException expected) {
+          illegalStateCount.incrementAndGet();
+        } catch (Exception ex) {
+          throw new RuntimeException(ex);
+        } finally {
+          threadsDone.countDown();
+        }
+      }, "async-complete").start();
+      new Thread(() -> {
+        try {
+          startGate.await();
+          execution.recordResult(null);
+        } catch (IllegalStateException expected) {
+          illegalStateCount.incrementAndGet();
+        } catch (Exception ex) {
+          throw new RuntimeException(ex);
+        } finally {
+          threadsDone.countDown();
+        }
+      }, "async-record").start();
+    });
+
+    cf.get();
+    assertTrue(threadsDone.await(5, TimeUnit.SECONDS));
+    assertEquals(illegalStateCount.get(), 1);
   }
 
   private void verifyScheduler(int executions) {
