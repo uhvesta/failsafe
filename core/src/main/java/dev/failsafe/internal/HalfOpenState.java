@@ -31,12 +31,13 @@ class HalfOpenState<R> extends CircuitState<R> {
 
   @Override
   public boolean tryAcquirePermit() {
-    return permittedExecutions.getAndUpdate(permits -> permits == 0 ? 0 : permits - 1) > 0;
+    return !superseded && permittedExecutions.getAndUpdate(permits -> permits == 0 ? 0 : permits - 1) > 0;
   }
 
   @Override
   public void releasePermit() {
-    permittedExecutions.incrementAndGet();
+    if (!superseded)
+      permittedExecutions.incrementAndGet();
   }
 
   @Override
@@ -84,9 +85,9 @@ class HalfOpenState<R> extends CircuitState<R> {
     }
 
     if (successesExceeded)
-      breaker.close();
+      breaker.close(this);
     else if (failuresExceeded)
-      breaker.open(context);
+      breaker.open(this, context);
   }
 
   /**

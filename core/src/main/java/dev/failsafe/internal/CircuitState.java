@@ -32,6 +32,8 @@ abstract class CircuitState<R> {
   final CircuitBreakerImpl<R> breaker;
   final CircuitBreakerConfig<R> config;
   volatile CircuitStats stats;
+  /** Writes guarded by breaker */
+  volatile boolean superseded;
 
   CircuitState(CircuitBreakerImpl<R> breaker, CircuitStats stats) {
     this.breaker = breaker;

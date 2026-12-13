@@ -17,6 +17,9 @@ package dev.failsafe;
 
 import org.testng.annotations.Test;
 
+import java.time.Duration;
+import java.util.concurrent.atomic.AtomicInteger;
+
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertTrue;
 
@@ -75,5 +78,41 @@ public class CircuitBreakerTest {
     assertEquals(breaker.getFailureRate(), 33);
     assertEquals(breaker.getSuccessCount(), 10);
     assertEquals(breaker.getSuccessRate(), 67);
+  }
+
+  public void shouldNotReopenHalfOpenFromStaleOpenState() throws Throwable {
+    AtomicInteger halfOpenTransitions = new AtomicInteger();
+    AtomicInteger permitsAcquired = new AtomicInteger();
+    CircuitBreaker<Object> breaker = CircuitBreaker.builder()
+      .withFailureThreshold(1)
+      .withSuccessThreshold(1)
+      .withDelay(Duration.ofMillis(500))
+      .onHalfOpen(e -> halfOpenTransitions.incrementAndGet())
+      .build();
+
+    // Open the breaker and wait for delay to expire
+    breaker.open();
+    Thread.sleep(600);
+
+    // Two threads concurrently attempt to acquire the single half-open permit after delay expires.
+    // The winner transitions OPEN -> HALF_OPEN, acquires the single permit, and fails -> new OPEN state.
+    // The loser must not transition the newly opened breaker back to HALF_OPEN or acquire a second permit.
+    Runnable task = () -> {
+      if (breaker.tryAcquirePermit()) {
+        permitsAcquired.incrementAndGet();
+        breaker.recordFailure();
+      }
+    };
+    Thread t1 = new Thread(task);
+    Thread t2 = new Thread(task);
+
+    t1.start();
+    t2.start();
+    t1.join();
+    t2.join();
+
+    assertEquals(halfOpenTransitions.get(), 1);
+    assertEquals(permitsAcquired.get(), 1);
+    assertTrue(breaker.isOpen());
   }
 }
