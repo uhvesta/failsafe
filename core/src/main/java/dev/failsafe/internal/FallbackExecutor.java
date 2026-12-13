@@ -90,6 +90,10 @@ public class FallbackExecutor<R> extends PolicyExecutor<R> {
 
       CompletableFuture<ExecutionResult<R>> promise = new CompletableFuture<>();
       Callable<R> callable = () -> {
+        if (future.isDone()) {
+          promise.complete(null);
+          return null;
+        }
         try {
           CompletableFuture<R> fallbackFuture = fallback.applyStage(result.getResult(), result.getException(),
             execution);
@@ -107,23 +111,31 @@ public class FallbackExecutor<R> extends PolicyExecutor<R> {
       };
 
       try {
-        if (!config.isAsync())
+        if (!config.isAsync()) {
+          if (future.isDone())
+            return ExecutionResult.nullFuture();
           callable.call();
-        else {
-          Future<?> scheduledFallback = scheduler.schedule(callable, 0, TimeUnit.NANOSECONDS);
+        } else {
+          synchronized (future) {
+            if (future.isDone())
+              return ExecutionResult.nullFuture();
 
-          // Propagate outer cancellations to the Fallback future and its promise
-          future.setCancelFn(this, (mayInterrupt, cancelResult) -> {
-            scheduledFallback.cancel(mayInterrupt);
-            promise.complete(cancelResult);
-          });
+            Future<?> scheduledFallback = scheduler.schedule(callable, 0, TimeUnit.NANOSECONDS);
+
+            // Propagate outer cancellations to the Fallback future and its promise
+            future.setCancelFn(this, (mayInterrupt, cancelResult) -> {
+              scheduledFallback.cancel(mayInterrupt);
+              promise.complete(cancelResult);
+            });
+          }
         }
       } catch (Throwable t) {
         // Hard scheduling failure
         promise.completeExceptionally(t);
       }
 
-      return promise.thenCompose(ss -> postExecuteAsync(execution, ss, scheduler, future));
+      return promise.thenCompose(
+        ss -> ss == null ? ExecutionResult.nullFuture() : postExecuteAsync(execution, ss, scheduler, future));
     });
   }
 }

@@ -16,12 +16,21 @@
 package dev.failsafe.functional;
 
 import dev.failsafe.Fallback;
-import dev.failsafe.testing.Testing;
 import dev.failsafe.Failsafe;
 import dev.failsafe.RetryPolicy;
+import dev.failsafe.spi.Scheduler;
+import dev.failsafe.testing.Testing;
 import org.testng.annotations.Test;
 
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
+import static org.testng.Assert.assertTrue;
 
 /**
  * Tests various Fallback scenarios.
@@ -89,5 +98,34 @@ public class FallbackTest extends Testing {
     testRunFailure(Failsafe.with(fallback), ctx -> {
       throw new IllegalArgumentException();
     }, IllegalStateException.class);
+  }
+
+  public void shouldNotRunAsyncFallbackAfterFutureCancelled() throws Exception {
+    CountDownLatch failedAttempt = new CountDownLatch(1);
+    AtomicBoolean fallbackCalled = new AtomicBoolean();
+    AtomicInteger schedules = new AtomicInteger();
+    Scheduler delayedFallbackScheduler = (callable, delay, unit) -> {
+      if (schedules.incrementAndGet() > 1)
+        return Scheduler.DEFAULT.schedule(callable, 50, TimeUnit.MILLISECONDS);
+      return Scheduler.DEFAULT.schedule(callable, delay, unit);
+    };
+    Fallback<Object> fallback = Fallback.builder(e -> {
+      fallbackCalled.set(true);
+      return "fallback";
+    }).withAsync()
+      .onFailedAttempt(e -> failedAttempt.countDown())
+      .build();
+
+    CompletableFuture<Object> future = Failsafe.with(fallback)
+      .with(delayedFallbackScheduler)
+      .getAsync(() -> {
+        throw new IllegalStateException("fail");
+      });
+
+    failedAttempt.await();
+    assertTrue(future.cancel(true));
+
+    Thread.sleep(100);
+    assertFalse(fallbackCalled.get(), "Async fallback should not execute after future was cancelled");
   }
 }
