@@ -69,11 +69,10 @@ final class AsyncExecutionImpl<R> extends ExecutionImpl<R> implements AsyncExecu
 
   @Override
   public void complete() {
-    Assert.state(!recorded, "The most recent execution has already been recorded or completed");
-    recorded = true;
-
     // Guard against race with a timeout being set
     synchronized (future) {
+      Assert.state(!recorded, "The most recent execution has already been recorded or completed");
+      recorded = true;
       ExecutionResult<R> result = this.result != null ? this.result : ExecutionResult.none();
       complete(postExecute(result), null);
     }
@@ -86,11 +85,10 @@ final class AsyncExecutionImpl<R> extends ExecutionImpl<R> implements AsyncExecu
 
   @Override
   public void record(R result, Throwable exception) {
-    Assert.state(!recorded, "The most recent execution has already been recorded or completed");
-    recorded = true;
-
     // Guard against race with a timeout being set
     synchronized (future) {
+      Assert.state(!recorded, "The most recent execution has already been recorded or completed");
+      recorded = true;
       if (!attemptRecorded) {
         Assert.state(!completed, "Execution has already been completed");
         record(new ExecutionResult<>(result, exception));
