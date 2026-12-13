@@ -59,26 +59,33 @@ public class RateLimiterExecutor<R> extends PolicyExecutor<R> {
   @Override
   protected CompletableFuture<ExecutionResult<R>> preExecuteAsync(Scheduler scheduler, FailsafeFuture<R> future) {
     CompletableFuture<ExecutionResult<R>> promise = new CompletableFuture<>();
-    long waitNanos = rateLimiter.reservePermits(1, maxWaitTime);
-    if (waitNanos == -1)
-      promise.complete(ExecutionResult.exception(new RateLimitExceededException(rateLimiter)));
-    else {
-      try {
-        // Wait for the permit
-        Future<?> permitWaitFuture = scheduler.schedule(() -> {
-          // Signal for execution to proceed
-          promise.complete(ExecutionResult.none());
-          return null;
-        }, waitNanos, TimeUnit.NANOSECONDS);
+    synchronized (future) {
+      if (future.isDone()) {
+        promise.complete(null);
+        return promise;
+      }
 
-        // Propagate outer cancellations to the promise and permit wait future
-        future.setCancelFn(this, (mayInterrupt, cancelResult) -> {
-          promise.complete(cancelResult);
-          permitWaitFuture.cancel(mayInterrupt);
-        });
-      } catch (Throwable t) {
-        // Hard scheduling failure
-        promise.completeExceptionally(t);
+      long waitNanos = rateLimiter.reservePermits(1, maxWaitTime);
+      if (waitNanos == -1)
+        promise.complete(ExecutionResult.exception(new RateLimitExceededException(rateLimiter)));
+      else {
+        try {
+          // Wait for the permit
+          Future<?> permitWaitFuture = scheduler.schedule(() -> {
+            // Signal for execution to proceed
+            promise.complete(ExecutionResult.none());
+            return null;
+          }, waitNanos, TimeUnit.NANOSECONDS);
+
+          // Propagate outer cancellations to the promise and permit wait future
+          future.setCancelFn(this, (mayInterrupt, cancelResult) -> {
+            promise.complete(cancelResult);
+            permitWaitFuture.cancel(mayInterrupt);
+          });
+        } catch (Throwable t) {
+          // Hard scheduling failure
+          promise.completeExceptionally(t);
+        }
       }
     }
 
