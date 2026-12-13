@@ -56,9 +56,43 @@ public class DelegatingSchedulerTest {
   }
 
   public void shouldNotInterruptAlreadyDoneTask() throws Throwable {
+    Scheduler scheduler = new DelegatingScheduler(new ForkJoinPool(1));
     Future<?> future1 = scheduler.schedule(() -> null, 0, TimeUnit.MILLISECONDS);
-    Thread.sleep(100);
+    future1.get();
     assertFalse(future1.cancel(true));
+
+    // Verify the ForkJoinPool worker thread was not interrupted after task completion
+    Future<?> interrupted = scheduler.schedule(() -> Thread.currentThread().isInterrupted(), 0,
+      TimeUnit.MILLISECONDS);
+    assertFalse((Boolean) interrupted.get());
+  }
+
+  public void shouldNotExecuteTaskCancelledBeforeStart() throws Throwable {
+    Scheduler scheduler = new DelegatingScheduler(new ForkJoinPool(1));
+    CountDownLatch started = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    java.util.concurrent.atomic.AtomicBoolean executed = new java.util.concurrent.atomic.AtomicBoolean();
+
+    // Occupy the single ForkJoinPool worker so the next task stays queued before cancellation
+    Future<?> blocker = scheduler.schedule(() -> {
+      started.countDown();
+      release.await();
+      return null;
+    }, 0, TimeUnit.MILLISECONDS);
+    started.await();
+
+    Future<?> future = scheduler.schedule(() -> {
+      executed.set(true);
+      return null;
+    }, 0, TimeUnit.MILLISECONDS);
+    assertTrue(future.cancel(true));
+    assertTrue(future.isCancelled());
+
+    release.countDown();
+    blocker.get();
+    // Drain the ForkJoinPool to ensure any queued task would have finished
+    scheduler.schedule(() -> null, 0, TimeUnit.MILLISECONDS).get();
+    assertFalse(executed.get());
   }
 
   /**
