@@ -18,10 +18,14 @@ package dev.failsafe.functional;
 import dev.failsafe.Failsafe;
 import dev.failsafe.RateLimitExceededException;
 import dev.failsafe.RateLimiter;
+import dev.failsafe.RetryPolicy;
 import dev.failsafe.testing.Testing;
 import org.testng.annotations.Test;
 
 import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static dev.failsafe.internal.InternalTesting.resetLimiter;
 import static org.testng.Assert.assertEquals;
@@ -97,5 +101,32 @@ public class RateLimiterTest extends Testing {
       Thread.sleep(150);
     }, Failsafe.with(limiter), ctx -> {
     }, RateLimitExceededException.class);
+  }
+
+  public void shouldNotExecuteSupplierWhenCancelledDuringAsyncPermitWait() throws Exception {
+    RateLimiter<Object> limiter = RateLimiter.smoothBuilder(Duration.ofMillis(200))
+      .withMaxWaitTime(Duration.ofSeconds(1))
+      .build();
+    AtomicInteger executions = new AtomicInteger();
+    CountDownLatch retryStarted = new CountDownLatch(1);
+    RetryPolicy<Object> retryPolicy = RetryPolicy.builder()
+      .withMaxRetries(1)
+      .onRetry(e -> retryStarted.countDown())
+      .build();
+
+    CompletableFuture<Object> future = Failsafe.with(retryPolicy, limiter).getAsync(() -> {
+      if (executions.incrementAndGet() == 1)
+        throw new IllegalStateException("fail first attempt");
+      return "unexpected";
+    });
+
+    // Wait for retry attempt 2 to start, then cancel concurrently as it enters RateLimiterExecutor#preExecuteAsync
+    retryStarted.await();
+    future.cancel(true);
+    assertTrue(future.isCancelled());
+
+    // Wait past the rate limiter's 200ms permit window to verify the scheduled permit wait was cancelled
+    Thread.sleep(250);
+    assertEquals(executions.get(), 1, "Retry attempt should not execute after future was cancelled");
   }
 }
